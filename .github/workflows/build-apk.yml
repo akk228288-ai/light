@@ -1,0 +1,631 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Generate Android project
+        run: |
+          set -e
+          mkdir -p app/src/main/java/com/example/firefly
+
+          cat > settings.gradle.kts << 'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Firefly"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts << 'EOF'
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF
+
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/build.gradle.kts << 'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.firefly"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.firefly"
+                  minSdk = 21
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildTypes {
+                  release { isMinifyEnabled = false }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="true"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:label="Светлячок"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/firefly/MainActivity.kt << 'EOF'
+          package com.example.firefly
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.view.View
+          import android.view.WindowManager
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  @Suppress("DEPRECATION")
+                  window.decorView.systemUiVisibility = (
+                      View.SYSTEM_UI_FLAG_FULLSCREEN or
+                      View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                      View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                  )
+                  setContentView(GameView(this))
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/firefly/GameView.kt << 'EOF'
+          package com.example.firefly
+
+          import android.content.Context
+          import android.content.SharedPreferences
+          import android.graphics.*
+          import android.view.MotionEvent
+          import android.view.SurfaceHolder
+          import android.view.SurfaceView
+          import kotlin.math.*
+
+          class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
+
+              private val prefs: SharedPreferences =
+                  context.getSharedPreferences("firefly", Context.MODE_PRIVATE)
+
+              private val density = resources.displayMetrics.density
+              private fun dp(v: Float) = v * density
+
+              private var gameThread: Thread? = null
+              @Volatile private var running = false
+              @Volatile private var initialized = false
+
+              private var width = 0f
+              private var height = 0f
+
+              private enum class State { PLAYING, GAME_OVER }
+              private var state = State.PLAYING
+
+              private var holding = false
+
+              private var fx = 0f
+              private var fy = 0f
+              private var velY = 0f
+              private var pulse = 0f
+              private val fireflyRadius get() = dp(9f)
+
+              private val GRAVITY = 1500f
+              private val THRUST = 2800f
+              private val MAX_DOWN = 950f
+              private val MAX_UP = -950f
+
+              private val baseScrollSpeed = 280f
+              private var scrollSpeed = baseScrollSpeed
+              private var distance = 0f
+
+              private var light = 1f
+              private val lightDrainPerSec = 0.03f
+
+              private data class Dust(var x: Float, var y: Float, var phase: Float)
+              private data class Obstacle(
+                  var x: Float, var y: Float, var w: Float, var h: Float,
+                  var type: Int, var phase: Float
+              )
+
+              private val dusts = mutableListOf<Dust>()
+              private val obstacles = mutableListOf<Obstacle>()
+
+              private var spawnTimer = 1.5f
+              private var dustTimer = 0.5f
+
+              private var score = 0
+              private var highScore = prefs.getInt("high", 0)
+              private var dustsCollected = 0
+              private var totalTime = 0f
+
+              private val bgPaint = Paint()
+              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val rectF = RectF()
+
+              init {
+                  holder.addCallback(this)
+                  textPaint.typeface = Typeface.DEFAULT_BOLD
+              }
+
+              override fun surfaceCreated(holder: SurfaceHolder) {
+                  if (!running) {
+                      running = true
+                      gameThread = Thread(this).also { it.start() }
+                  }
+              }
+
+              override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
+                  width = w.toFloat()
+                  height = h.toFloat()
+                  if (width > 0 && height > 0 && !initialized) {
+                      initialized = true
+                      reset()
+                  }
+              }
+
+              override fun surfaceDestroyed(holder: SurfaceHolder) {
+                  running = false
+                  gameThread?.join()
+                  gameThread = null
+              }
+
+              private fun reset() {
+                  state = State.PLAYING
+                  fx = width * 0.25f
+                  fy = height * 0.5f
+                  velY = 0f
+                  light = 1f
+                  scrollSpeed = baseScrollSpeed
+                  distance = 0f
+                  score = 0
+                  dustsCollected = 0
+                  totalTime = 0f
+                  spawnTimer = 1.5f
+                  dustTimer = 0.5f
+                  pulse = 0f
+                  holding = false
+                  dusts.clear()
+                  obstacles.clear()
+              }
+
+              override fun run() {
+                  var lastTime = System.nanoTime()
+                  while (running) {
+                      val now = System.nanoTime()
+                      var dt = (now - lastTime) / 1_000_000_000f
+                      lastTime = now
+                      if (dt > 0.1f) dt = 0.1f
+
+                      if (width <= 0f || height <= 0f) {
+                          try { Thread.sleep(16) } catch (_: InterruptedException) {}
+                          continue
+                      }
+
+                      if (state == State.PLAYING) {
+                          update(dt)
+                      } else {
+                          pulse += dt * 3f
+                      }
+
+                      val c = holder.lockCanvas() ?: continue
+                      try { draw(c) } finally { holder.unlockCanvasAndPost(c) }
+                  }
+              }
+
+              private fun update(dt: Float) {
+                  totalTime += dt
+                  scrollSpeed = baseScrollSpeed * (1f + totalTime * 0.045f)
+
+                  val accel = if (holding) -THRUST else GRAVITY
+                  velY += accel * dt
+                  velY = velY.coerceIn(MAX_UP, MAX_DOWN)
+                  fy += velY * dt
+
+                  if (fy < fireflyRadius) { fy = fireflyRadius; velY = 0f }
+                  if (fy > height - fireflyRadius) { fy = height - fireflyRadius; velY = 0f }
+
+                  light -= lightDrainPerSec * dt
+                  if (light <= 0f) { light = 0f; gameOver(); return }
+
+                  distance += scrollSpeed * dt
+                  score = (distance / 30).toInt() + dustsCollected * 10
+
+                  pulse += dt * 8f
+
+                  spawnTimer -= dt
+                  if (spawnTimer <= 0f) {
+                      spawnObstacle()
+                      spawnTimer = (1.2f - totalTime * 0.01f).coerceAtLeast(0.55f) +
+                          Math.random().toFloat() * 0.4f
+                  }
+                  dustTimer -= dt
+                  if (dustTimer <= 0f) {
+                      spawnDust()
+                      dustTimer = 0.35f + Math.random().toFloat() * 0.5f
+                  }
+
+                  val it = obstacles.iterator()
+                  while (it.hasNext()) {
+                      val o = it.next()
+                      o.x -= scrollSpeed * dt
+                      if (o.type == 1) o.phase += dt * 3f
+                      if (o.x + o.w < -dp(50f)) { it.remove(); continue }
+                      if (collides(fx, fy, fireflyRadius, o)) { gameOver(); return }
+                  }
+
+                  val dit = dusts.iterator()
+                  while (dit.hasNext()) {
+                      val d = dit.next()
+                      d.x -= scrollSpeed * dt
+                      d.phase += dt * 5f
+
+                      val dx = fx - d.x
+                      val dy = fy - d.y
+                      val distSq = dx * dx + dy * dy
+                      val attractR = dp(70f)
+                      if (distSq < attractR * attractR) {
+                          val dist = sqrt(distSq).coerceAtLeast(1f)
+                          d.x += dx / dist * dp(320f) * dt
+                          d.y += dy / dist * dp(320f) * dt
+                      }
+                      val collectR = fireflyRadius + dp(14f)
+                      if (distSq < collectR * collectR) {
+                          dit.remove()
+                          dustsCollected++
+                          light = (light + 0.15f).coerceAtMost(1f)
+                          continue
+                      }
+                      if (d.x < -dp(30f)) dit.remove()
+                  }
+              }
+
+              private fun collides(cx: Float, cy: Float, r: Float, o: Obstacle): Boolean {
+                  if (o.type == 1) {
+                      val ocx = o.x + o.w / 2
+                      val ocy = o.y + o.h / 2
+                      val orad = o.w / 2
+                      val dx = cx - ocx
+                      val dy = cy - ocy
+                      val rr = r + orad
+                      return dx * dx + dy * dy < rr * rr * 0.72f
+                  } else {
+                      val closestX = cx.coerceIn(o.x, o.x + o.w)
+                      val closestY = cy.coerceIn(o.y, o.y + o.h)
+                      val dx = cx - closestX
+                      val dy = cy - closestY
+                      return dx * dx + dy * dy < r * r * 0.75f
+                  }
+              }
+
+              private fun spawnObstacle() {
+                  val type = (Math.random() * 3).toInt()
+                  when (type) {
+                      0 -> {
+                          val fromTop = Math.random() < 0.5
+                          val w = dp(50f) + Math.random().toFloat() * dp(50f)
+                          val h = dp(150f) + Math.random().toFloat() * dp(160f)
+                          val y = if (fromTop) 0f else height - h
+                          obstacles.add(Obstacle(width + dp(20f), y, w, h, 0, 0f))
+                      }
+                      1 -> {
+                          val size = dp(45f) + Math.random().toFloat() * dp(25f)
+                          val y = dp(90f) + Math.random().toFloat() *
+                                  (height - dp(180f) - size).coerceAtLeast(dp(50f))
+                          obstacles.add(Obstacle(width + dp(20f), y, size, size, 1, 0f))
+                      }
+                      2 -> {
+                          val w = dp(28f)
+                          val h = dp(140f) + Math.random().toFloat() * dp(140f)
+                          val y = dp(70f) + Math.random().toFloat() *
+                                  (height - dp(140f) - h).coerceAtLeast(dp(50f))
+                          obstacles.add(Obstacle(width + dp(20f), y, w, h, 2, 0f))
+                      }
+                  }
+              }
+
+              private fun spawnDust() {
+                  val count = 1 + (Math.random() * 3).toInt()
+                  val baseY = dp(90f) + Math.random().toFloat() * (height - dp(180f))
+                  for (i in 0 until count) {
+                      dusts.add(Dust(
+                          x = width + dp(20f) + i * dp(35f),
+                          y = baseY + (Math.random() - 0.5).toFloat() * dp(50f),
+                          phase = Math.random().toFloat() * 6f
+                      ))
+                  }
+              }
+
+              private fun gameOver() {
+                  state = State.GAME_OVER
+                  if (score > highScore) {
+                      highScore = score
+                      prefs.edit().putInt("high", highScore).apply()
+                  }
+              }
+
+              override fun onTouchEvent(event: MotionEvent): Boolean {
+                  when (event.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          if (state == State.GAME_OVER) reset()
+                          holding = true
+                      }
+                      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> holding = false
+                  }
+                  return true
+              }
+
+              private fun draw(c: Canvas) {
+                  bgPaint.shader = LinearGradient(
+                      0f, 0f, 0f, height,
+                      intArrayOf(0xFF0A100A.toInt(), 0xFF050805.toInt()),
+                      floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+                  )
+                  c.drawRect(0f, 0f, width, height, bgPaint)
+                  bgPaint.shader = null
+
+                  drawTrees(c)
+                  for (d in dusts) drawDust(c, d)
+                  for (o in obstacles) drawObstacle(c, o)
+                  drawFirefly(c)
+                  drawVignette(c)
+                  drawHUD(c)
+
+                  if (state == State.GAME_OVER) drawGameOver(c)
+              }
+
+              private fun drawTrees(c: Canvas) {
+                  paint.style = Paint.Style.FILL
+                  paint.color = 0xFF0D1A0D.toInt()
+                  val count = 9
+                  val offset = (distance * 0.3f) % width
+                  for (i in 0 until count) {
+                      val x = (i * width / count + width - offset) % (width + dp(80f)) - dp(40f)
+                      val h = height * (0.25f + (i % 3) * 0.1f)
+                      val w = dp(30f) + (i % 2) * dp(24f)
+                      c.drawRect(x, height - h, x + w, height, paint)
+                  }
+              }
+
+              private fun drawDust(c: Canvas, d: Dust) {
+                  val r = dp(4f)
+                  val pulseK = 0.5f + 0.5f * sin(d.phase)
+                  paint.shader = RadialGradient(
+                      d.x, d.y, r * 4.5f,
+                      intArrayOf(
+                          Color.argb(230, 255, 240, 120),
+                          Color.argb(80, 255, 230, 100),
+                          Color.TRANSPARENT
+                      ), floatArrayOf(0f, 0.4f, 1f), Shader.TileMode.CLAMP
+                  )
+                  c.drawCircle(d.x, d.y, r * 4.5f, paint)
+                  paint.shader = null
+                  paint.color = Color.argb(255, 255, 245, 160)
+                  c.drawCircle(d.x, d.y, r * (0.7f + 0.3f * pulseK), paint)
+              }
+
+              private fun drawObstacle(c: Canvas, o: Obstacle) {
+                  when (o.type) {
+                      0 -> {
+                          paint.shader = null
+                          paint.style = Paint.Style.FILL
+                          paint.color = 0xFF2A1F15.toInt()
+                          rectF.set(o.x, o.y, o.x + o.w, o.y + o.h)
+                          c.drawRoundRect(rectF, dp(8f), dp(8f), paint)
+                          paint.style = Paint.Style.STROKE
+                          paint.strokeWidth = dp(2f)
+                          paint.color = 0xFF3D2D1F.toInt()
+                          c.drawRoundRect(rectF, dp(8f), dp(8f), paint)
+                          paint.style = Paint.Style.FILL
+                      }
+                      1 -> {
+                          val cx = o.x + o.w / 2
+                          val cy = o.y + o.h / 2 + sin(o.phase) * dp(3f)
+                          val r = o.w / 2
+                          paint.style = Paint.Style.STROKE
+                          paint.strokeWidth = dp(3f)
+                          paint.color = 0xFF1A1A1A.toInt()
+                          for (k in 0 until 8) {
+                              val ang = k * PI.toFloat() / 4f + sin(o.phase) * 0.25f
+                              val sx = cx + cos(ang) * r * 0.7f
+                              val sy = cy + sin(ang) * r * 0.7f
+                              val ex = cx + cos(ang) * r * 1.7f
+                              val ey = cy + sin(ang) * r * 1.7f
+                              c.drawLine(sx, sy, ex, ey, paint)
+                          }
+                          paint.style = Paint.Style.FILL
+                          paint.color = 0xFF0A0A0A.toInt()
+                          c.drawCircle(cx, cy, r, paint)
+                          paint.color = 0xFFFF4040.toInt()
+                          c.drawCircle(cx - r * 0.3f, cy - r * 0.2f, r * 0.16f, paint)
+                          c.drawCircle(cx + r * 0.3f, cy - r * 0.2f, r * 0.16f, paint)
+                      }
+                      2 -> {
+                          paint.style = Paint.Style.FILL
+                          paint.color = 0x55333333
+                          rectF.set(o.x, o.y, o.x + o.w, o.y + o.h)
+                          c.drawRoundRect(rectF, dp(4f), dp(4f), paint)
+
+                          paint.style = Paint.Style.STROKE
+                          paint.strokeWidth = dp(1.5f)
+                          paint.color = 0xFFAAAAAA.toInt()
+                          val cx = o.x + o.w / 2
+                          val rows = 6
+                          for (k in 1 until rows) {
+                              val yy = o.y + k * o.h / rows
+                              c.drawLine(o.x, yy, o.x + o.w, yy, paint)
+                          }
+                          c.drawLine(cx, o.y, cx, o.y + o.h, paint)
+                          paint.style = Paint.Style.FILL
+                      }
+                  }
+              }
+
+              private fun drawFirefly(c: Canvas) {
+                  val r = fireflyRadius
+                  val glow = 1f + 0.15f * sin(pulse)
+
+                  paint.shader = RadialGradient(
+                      fx, fy, r * 6.5f * glow,
+                      intArrayOf(
+                          Color.argb(170, 255, 240, 100),
+                          Color.argb(60, 200, 255, 100),
+                          Color.TRANSPARENT
+                      ), floatArrayOf(0f, 0.3f, 1f), Shader.TileMode.CLAMP
+                  )
+                  c.drawCircle(fx, fy, r * 6.5f * glow, paint)
+                  paint.shader = null
+
+                  paint.color = 0xFFFFF0A0.toInt()
+                  c.drawCircle(fx, fy, r, paint)
+                  paint.color = Color.WHITE
+                  c.drawCircle(fx, fy, r * 0.5f, paint)
+              }
+
+              private fun drawVignette(c: Canvas) {
+                  val lightRadius = width * (0.35f + light * 0.6f)
+                  val darkness = 1f - light * 0.4f
+
+                  vignettePaint.shader = RadialGradient(
+                      fx, fy, lightRadius,
+                      intArrayOf(
+                          Color.TRANSPARENT,
+                          Color.argb((70 * darkness).toInt(), 0, 0, 0),
+                          Color.argb((215 * darkness).toInt(), 0, 0, 0)
+                      ), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
+                  )
+                  c.drawRect(0f, 0f, width, height, vignettePaint)
+                  vignettePaint.shader = null
+              }
+
+              private fun drawHUD(c: Canvas) {
+                  textPaint.textAlign = Paint.Align.RIGHT
+                  textPaint.color = Color.WHITE
+                  textPaint.textSize = dp(22f)
+                  c.drawText(score.toString(), width - dp(20f), dp(38f), textPaint)
+
+                  textPaint.color = 0xFFAAAAAA.toInt()
+                  textPaint.textSize = dp(12f)
+                  c.drawText("Рекорд: " + highScore, width - dp(20f), dp(58f), textPaint)
+
+                  val barW = dp(150f)
+                  val barH = dp(12f)
+                  val barX = dp(20f)
+                  val barY = dp(28f)
+
+                  textPaint.textAlign = Paint.Align.LEFT
+                  textPaint.color = 0xFFCCCCCC.toInt()
+                  textPaint.textSize = dp(11f)
+                  c.drawText("СВЕТ", barX, barY - dp(6f), textPaint)
+
+                  paint.style = Paint.Style.FILL
+                  paint.color = 0xFF222222.toInt()
+                  rectF.set(barX, barY, barX + barW, barY + barH)
+                  c.drawRoundRect(rectF, dp(6f), dp(6f), paint)
+
+                  val lightColor = when {
+                      light > 0.5f -> 0xFFFFE060.toInt()
+                      light > 0.25f -> 0xFFFFA030.toInt()
+                      else -> 0xFFFF4040.toInt()
+                  }
+                  paint.color = lightColor
+                  rectF.set(barX, barY, barX + barW * light, barY + barH)
+                  c.drawRoundRect(rectF, dp(6f), dp(6f), paint)
+              }
+
+              private fun drawGameOver(c: Canvas) {
+                  paint.style = Paint.Style.FILL
+                  paint.shader = null
+                  paint.color = Color.argb(190, 0, 0, 0)
+                  c.drawRect(0f, 0f, width, height, paint)
+
+                  textPaint.textAlign = Paint.Align.CENTER
+
+                  textPaint.color = 0xFFFFE060.toInt()
+                  textPaint.textSize = dp(38f)
+                  c.drawText("Свет погас", width / 2f, height / 2f - dp(40f), textPaint)
+
+                  textPaint.color = Color.WHITE
+                  textPaint.textSize = dp(26f)
+                  c.drawText("Счёт: " + score, width / 2f, height / 2f + dp(15f), textPaint)
+
+                  textPaint.color = 0xFFAAAAAA.toInt()
+                  textPaint.textSize = dp(16f)
+                  c.drawText("Рекорд: " + highScore, width / 2f, height / 2f + dp(45f), textPaint)
+
+                  val alpha = (155 + 100 * sin(pulse * 2f)).toInt().coerceIn(0, 255)
+                  textPaint.color = Color.argb(alpha, 255, 255, 255)
+                  textPaint.textSize = dp(18f)
+                  c.drawText("Коснись, чтобы играть снова",
+                      width / 2f, height / 2f + dp(115f), textPaint)
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefly-apk
+          path: app/build/outputs/apk/debug/*.apk
