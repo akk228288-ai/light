@@ -20,11 +20,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      # 3. Устанавливаем Android SDK и принимаем лицензии
+      # 3. Устанавливаем Android SDK (обновлено до v4 для поддержки Node 24)
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      # 4. Настраиваем Gradle 8.9
+      # 4. Настраиваем Gradle 8.9 и добавляем его в PATH
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -584,13 +584,13 @@ jobs:
           }
           EOF
 
-      # 6. Генерируем Gradle Wrapper (надежный способ сборки)
-      - name: Generate Gradle Wrapper
-        run: gradle wrapper --gradle-version 8.9
+      # 6. Проверяем, что Gradle доступен
+      - name: Verify Gradle
+        run: gradle --version
 
-      # 7. Собираем APK
+      # 7. Собираем APK напрямую через Gradle (без wrapper)
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       # 8. Выгружаем готовый APK
       - name: Upload APK
