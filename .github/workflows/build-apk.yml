@@ -9,29 +9,33 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # ✅ Обновлено до v5
+      # 1. Скачиваем репозиторий
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
-      # ✅ Обновлено до v5 и указан Temurin JDK 17
+      # 2. Устанавливаем Java 17
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      # ✅ Обновлено до v5 и зафиксирована версия Gradle 8.9 (совместима с AGP 8.5.2)
+      # 3. Устанавливаем Android SDK и принимаем лицензии
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      # 4. Настраиваем Gradle 8.9
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
+      # 5. Создаем все файлы проекта
       - name: Generate Android project
         run: |
-          set -e
           mkdir -p app/src/main/java/com/example/firefly
 
-          cat > settings.gradle.kts << 'EOF'
+          cat > settings.gradle.kts <<'EOF'
           pluginManagement {
               repositories {
                   google()
@@ -50,15 +54,15 @@ jobs:
           include(":app")
           EOF
 
-          cat > build.gradle.kts << 'EOF'
+          cat > build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application") version "8.5.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           EOF
 
-          cat > gradle.properties << 'EOF'
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
           android.useAndroidX=true
           kotlin.code.style=official
           android.nonTransitiveRClass=true
@@ -66,7 +70,7 @@ jobs:
           org.gradle.caching=true
           EOF
 
-          cat > app/build.gradle.kts << 'EOF'
+          cat > app/build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
@@ -92,7 +96,7 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <application
@@ -114,7 +118,7 @@ jobs:
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/example/firefly/MainActivity.kt << 'EOF'
+          cat > app/src/main/java/com/example/firefly/MainActivity.kt <<'EOF'
           package com.example.firefly
 
           import android.app.Activity
@@ -138,7 +142,7 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/java/com/example/firefly/GameView.kt << 'EOF'
+          cat > app/src/main/java/com/example/firefly/GameView.kt <<'EOF'
           package com.example.firefly
 
           import android.content.Context
@@ -150,23 +154,18 @@ jobs:
           import kotlin.math.*
 
           class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
-
-              private val prefs: SharedPreferences =
-                  context.getSharedPreferences("firefly", Context.MODE_PRIVATE)
-
+              private val prefs: SharedPreferences = context.getSharedPreferences("firefly", Context.MODE_PRIVATE)
               private val density = resources.displayMetrics.density
               private fun dp(v: Float) = v * density
 
               private var gameThread: Thread? = null
               @Volatile private var running = false
               @Volatile private var initialized = false
-
               private var width = 0f
               private var height = 0f
 
               private enum class State { PLAYING, GAME_OVER }
               private var state = State.PLAYING
-
               private var holding = false
 
               private var fx = 0f
@@ -188,17 +187,13 @@ jobs:
               private val lightDrainPerSec = 0.03f
 
               private data class Dust(var x: Float, var y: Float, var phase: Float)
-              private data class Obstacle(
-                  var x: Float, var y: Float, var w: Float, var h: Float,
-                  var type: Int, var phase: Float
-              )
+              private data class Obstacle(var x: Float, var y: Float, var w: Float, var h: Float, var type: Int, var phase: Float)
 
               private val dusts = mutableListOf<Dust>()
               private val obstacles = mutableListOf<Obstacle>()
 
               private var spawnTimer = 1.5f
               private var dustTimer = 0.5f
-
               private var score = 0
               private var highScore = prefs.getInt("high", 0)
               private var dustsCollected = 0
@@ -297,15 +292,14 @@ jobs:
 
                   distance += scrollSpeed * dt
                   score = (distance / 30).toInt() + dustsCollected * 10
-
                   pulse += dt * 8f
 
                   spawnTimer -= dt
                   if (spawnTimer <= 0f) {
                       spawnObstacle()
-                      spawnTimer = (1.2f - totalTime * 0.01f).coerceAtLeast(0.55f) +
-                          Math.random().toFloat() * 0.4f
+                      spawnTimer = (1.2f - totalTime * 0.01f).coerceAtLeast(0.55f) + Math.random().toFloat() * 0.4f
                   }
+
                   dustTimer -= dt
                   if (dustTimer <= 0f) {
                       spawnDust()
@@ -377,15 +371,13 @@ jobs:
                       }
                       1 -> {
                           val size = dp(45f) + Math.random().toFloat() * dp(25f)
-                          val y = dp(90f) + Math.random().toFloat() *
-                                  (height - dp(180f) - size).coerceAtLeast(dp(50f))
+                          val y = dp(90f) + Math.random().toFloat() * (height - dp(180f) - size).coerceAtLeast(dp(50f))
                           obstacles.add(Obstacle(width + dp(20f), y, size, size, 1, 0f))
                       }
                       2 -> {
                           val w = dp(28f)
                           val h = dp(140f) + Math.random().toFloat() * dp(140f)
-                          val y = dp(70f) + Math.random().toFloat() *
-                                  (height - dp(140f) - h).coerceAtLeast(dp(50f))
+                          val y = dp(70f) + Math.random().toFloat() * (height - dp(140f) - h).coerceAtLeast(dp(50f))
                           obstacles.add(Obstacle(width + dp(20f), y, w, h, 2, 0f))
                       }
                   }
@@ -395,11 +387,7 @@ jobs:
                   val count = 1 + (Math.random() * 3).toInt()
                   val baseY = dp(90f) + Math.random().toFloat() * (height - dp(180f))
                   for (i in 0 until count) {
-                      dusts.add(Dust(
-                          x = width + dp(20f) + i * dp(35f),
-                          y = baseY + (Math.random() - 0.5).toFloat() * dp(50f),
-                          phase = Math.random().toFloat() * 6f
-                      ))
+                      dusts.add(Dust(width + dp(20f) + i * dp(35f), baseY + (Math.random() - 0.5).toFloat() * dp(50f), Math.random().toFloat() * 6f))
                   }
               }
 
@@ -423,11 +411,7 @@ jobs:
               }
 
               private fun draw(c: Canvas) {
-                  bgPaint.shader = LinearGradient(
-                      0f, 0f, 0f, height,
-                      intArrayOf(0xFF0A100A.toInt(), 0xFF050805.toInt()),
-                      floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-                  )
+                  bgPaint.shader = LinearGradient(0f, 0f, 0f, height, intArrayOf(0xFF0A100A.toInt(), 0xFF050805.toInt()), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
                   c.drawRect(0f, 0f, width, height, bgPaint)
                   bgPaint.shader = null
 
@@ -457,14 +441,7 @@ jobs:
               private fun drawDust(c: Canvas, d: Dust) {
                   val r = dp(4f)
                   val pulseK = 0.5f + 0.5f * sin(d.phase)
-                  paint.shader = RadialGradient(
-                      d.x, d.y, r * 4.5f,
-                      intArrayOf(
-                          Color.argb(230, 255, 240, 120),
-                          Color.argb(80, 255, 230, 100),
-                          Color.TRANSPARENT
-                      ), floatArrayOf(0f, 0.4f, 1f), Shader.TileMode.CLAMP
-                  )
+                  paint.shader = RadialGradient(d.x, d.y, r * 4.5f, intArrayOf(Color.argb(230, 255, 240, 120), Color.argb(80, 255, 230, 100), Color.TRANSPARENT), floatArrayOf(0f, 0.4f, 1f), Shader.TileMode.CLAMP)
                   c.drawCircle(d.x, d.y, r * 4.5f, paint)
                   paint.shader = null
                   paint.color = Color.argb(255, 255, 245, 160)
@@ -512,7 +489,6 @@ jobs:
                           paint.color = 0x55333333
                           rectF.set(o.x, o.y, o.x + o.w, o.y + o.h)
                           c.drawRoundRect(rectF, dp(4f), dp(4f), paint)
-
                           paint.style = Paint.Style.STROKE
                           paint.strokeWidth = dp(1.5f)
                           paint.color = 0xFFAAAAAA.toInt()
@@ -531,18 +507,9 @@ jobs:
               private fun drawFirefly(c: Canvas) {
                   val r = fireflyRadius
                   val glow = 1f + 0.15f * sin(pulse)
-
-                  paint.shader = RadialGradient(
-                      fx, fy, r * 6.5f * glow,
-                      intArrayOf(
-                          Color.argb(170, 255, 240, 100),
-                          Color.argb(60, 200, 255, 100),
-                          Color.TRANSPARENT
-                      ), floatArrayOf(0f, 0.3f, 1f), Shader.TileMode.CLAMP
-                  )
+                  paint.shader = RadialGradient(fx, fy, r * 6.5f * glow, intArrayOf(Color.argb(170, 255, 240, 100), Color.argb(60, 200, 255, 100), Color.TRANSPARENT), floatArrayOf(0f, 0.3f, 1f), Shader.TileMode.CLAMP)
                   c.drawCircle(fx, fy, r * 6.5f * glow, paint)
                   paint.shader = null
-
                   paint.color = 0xFFFFF0A0.toInt()
                   c.drawCircle(fx, fy, r, paint)
                   paint.color = Color.WHITE
@@ -552,15 +519,7 @@ jobs:
               private fun drawVignette(c: Canvas) {
                   val lightRadius = width * (0.35f + light * 0.6f)
                   val darkness = 1f - light * 0.4f
-
-                  vignettePaint.shader = RadialGradient(
-                      fx, fy, lightRadius,
-                      intArrayOf(
-                          Color.TRANSPARENT,
-                          Color.argb((70 * darkness).toInt(), 0, 0, 0),
-                          Color.argb((215 * darkness).toInt(), 0, 0, 0)
-                      ), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
-                  )
+                  vignettePaint.shader = RadialGradient(fx, fy, lightRadius, intArrayOf(Color.TRANSPARENT, Color.argb((70 * darkness).toInt(), 0, 0, 0), Color.argb((215 * darkness).toInt(), 0, 0, 0)), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
                   c.drawRect(0f, 0f, width, height, vignettePaint)
                   vignettePaint.shader = null
               }
@@ -570,7 +529,6 @@ jobs:
                   textPaint.color = Color.WHITE
                   textPaint.textSize = dp(22f)
                   c.drawText(score.toString(), width - dp(20f), dp(38f), textPaint)
-
                   textPaint.color = 0xFFAAAAAA.toInt()
                   textPaint.textSize = dp(12f)
                   c.drawText("Рекорд: " + highScore, width - dp(20f), dp(58f), textPaint)
@@ -579,7 +537,6 @@ jobs:
                   val barH = dp(12f)
                   val barX = dp(20f)
                   val barY = dp(28f)
-
                   textPaint.textAlign = Paint.Align.LEFT
                   textPaint.color = 0xFFCCCCCC.toInt()
                   textPaint.textSize = dp(11f)
@@ -607,7 +564,6 @@ jobs:
                   c.drawRect(0f, 0f, width, height, paint)
 
                   textPaint.textAlign = Paint.Align.CENTER
-
                   textPaint.color = 0xFFFFE060.toInt()
                   textPaint.textSize = dp(38f)
                   c.drawText("Свет погас", width / 2f, height / 2f - dp(40f), textPaint)
@@ -623,17 +579,22 @@ jobs:
                   val alpha = (155 + 100 * sin(pulse * 2f)).toInt().coerceIn(0, 255)
                   textPaint.color = Color.argb(alpha, 255, 255, 255)
                   textPaint.textSize = dp(18f)
-                  c.drawText("Коснись, чтобы играть снова",
-                      width / 2f, height / 2f + dp(115f), textPaint)
+                  c.drawText("Коснись, чтобы играть снова", width / 2f, height / 2f + dp(115f), textPaint)
               }
           }
           EOF
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      # 6. Генерируем Gradle Wrapper (надежный способ сборки)
+      - name: Generate Gradle Wrapper
+        run: gradle wrapper --gradle-version 8.9
 
+      # 7. Собираем APK
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      # 8. Выгружаем готовый APK
       - name: Upload APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: firefly-apk
           path: app/build/outputs/apk/debug/*.apk
