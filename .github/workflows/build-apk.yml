@@ -11,14 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.5'
+      # ✅ Заменили setup-gradle@v3 на v4 для исправления ошибки с кэшем
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Generate Android project
         run: |
@@ -44,10 +45,11 @@ jobs:
           include(":app")
           EOF
 
+          # ✅ Обновили версии плагинов для совместимости с Gradle 8.5
           cat > build.gradle.kts << 'EOF'
           plugins {
-              id("com.android.application") version "8.2.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           EOF
 
@@ -56,6 +58,8 @@ jobs:
           android.useAndroidX=true
           kotlin.code.style=official
           android.nonTransitiveRClass=true
+          org.gradle.parallel=true
+          org.gradle.caching=true
           EOF
 
           cat > app/build.gradle.kts << 'EOF'
@@ -622,7 +626,7 @@ jobs:
           EOF
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
