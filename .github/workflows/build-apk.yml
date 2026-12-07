@@ -9,28 +9,28 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # 1. Скачиваем репозиторий
       - name: Checkout
         uses: actions/checkout@v4
 
-      # 2. Устанавливаем Java 17
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      # 3. Устанавливаем Android SDK (обновлено до v4 для поддержки Node 24)
+      # Явно указываем нужные версии SDK и Build Tools
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          build-tools: "34.0.0"
+          platforms: "android-34"
 
-      # 4. Настраиваем Gradle 8.9 и добавляем его в PATH
+      # Используем v6 (актуальная стабильная версия) и фиксируем Gradle 8.9
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
 
-      # 5. Создаем все файлы проекта
       - name: Generate Android project
         run: |
           mkdir -p app/src/main/java/com/example/firefly
@@ -584,15 +584,9 @@ jobs:
           }
           EOF
 
-      # 6. Проверяем, что Gradle доступен
-      - name: Verify Gradle
-        run: gradle --version
-
-      # 7. Собираем APK напрямую через Gradle (без wrapper)
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      # 8. Выгружаем готовый APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
